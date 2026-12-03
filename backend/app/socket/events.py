@@ -2,19 +2,19 @@ import uuid
 import jwt
 import socketio
 from app.database import SessionLocal
-from app.models.chat import Chat
-from app.utils.security import decode_token
-from app.services.user_service import get_user_by_id
+from app.services.chat_service import get_chat_by_id
 from app.services.message_service import create_message
-from app.services.chat_service import is_chat_participant
+from app.services.user_service import get_user_by_id
+from app.utils.security import decode_token
 
-
-sio = socketio.AsyncServer(
-    async_mode="asgi",
-    cors_allowed_origins="*",
-)
+sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
 
 connected_users: dict[str, str] = {}
+user_names: dict[str, str] = {}
+
+
+def get_online_user_ids() -> list[str]:
+    return list(set(connected_users.values()))
 
 
 @sio.event
@@ -35,8 +35,16 @@ async def connect(sid: str, environ: dict, auth: dict) -> None:
             if not user:
                 raise socketio.exceptions.ConnectionRefusedError("Usuario no encontrado")
 
+            was_online = user_id_str in connected_users.values()
             connected_users[sid] = user_id_str
+            user_names[user_id_str] = user.name
             await sio.enter_room(sid, f"user_{user_id_str}")
+            if not was_online:
+                await sio.emit(
+                    "user_online",
+                    {"user_id": user_id_str, "name": user.name},
+                    skip_sid=sid,
+                )
         finally:
             db.close()
 
@@ -48,69 +56,96 @@ async def connect(sid: str, environ: dict, auth: dict) -> None:
 
 @sio.event
 async def disconnect(sid: str) -> None:
-    connected_users.pop(sid, None)
+    user_id = connected_users.pop(sid, None)
+    if user_id and user_id not in connected_users.values():
+        name = user_names.pop(user_id, "")
+        await sio.emit("user_offline", {"user_id": user_id, "name": name})
 
 
-# Los eventos de socket no pasan por Pydantic, por eso se valida manualmente cada dato recibido.
-MAX_MESSAGE_LENGTH = 2000
+@sio.on("get_online_users")
+async def handle_get_online_users(sid: str) -> list[str]:
+    if sid not in connected_users:
+        return []
+    return get_online_user_ids()
+
+
+@sio.on("join_chat")
+async def handle_join_chat(sid: str, chat_id: str) -> None:
+    if sid not in connected_users:
+        return
+    await sio.enter_room(sid, f"chat_{chat_id}")
+
+
+@sio.on("leave_chat")
+async def handle_leave_chat(sid: str, chat_id: str) -> None:
+    await sio.leave_room(sid, f"chat_{chat_id}")
 
 
 @sio.on("send_message")
 async def handle_send_message(sid: str, data: dict) -> dict:
-    # El valor retornado llega al cliente como ack: {ok, error?}.
-    if sid not in connected_users:
+    user_id_str = connected_users.get(sid)
+    if not user_id_str:
         return {"ok": False, "error": "No autenticado"}
 
-    if not isinstance(data, dict):
-        return {"ok": False, "error": "Datos inválidos"}
-
     chat_id_str = data.get("chat_id")
-    content = data.get("content")
-    content = content.strip() if isinstance(content, str) else ""
-
-    if not content:
-        return {"ok": False, "error": "El mensaje no puede estar vacío"}
-
-    if len(content) > MAX_MESSAGE_LENGTH:
-        return {"ok": False, "error": f"El mensaje no puede superar {MAX_MESSAGE_LENGTH} caracteres"}
-
-    if not chat_id_str:
-        return {"ok": False, "error": "ID de conversación requerido"}
+    content = (data.get("content") or "").strip()
+    if not chat_id_str or not content:
+        return {"ok": False, "error": "Datos inválidos"}
 
     try:
-        user_id = uuid.UUID(connected_users[sid])
-        chat_id = uuid.UUID(str(chat_id_str))
+        user_id = uuid.UUID(user_id_str)
+        chat_id = uuid.UUID(chat_id_str)
     except ValueError:
-        return {"ok": False, "error": "Datos inválidos"}
+        return {"ok": False, "error": "ID inválido"}
 
     db = SessionLocal()
     try:
-        # Solo los participantes pueden escribir en el chat.
-        if not is_chat_participant(db, chat_id, user_id):
-            return {"ok": False, "error": "No tienes acceso a esta conversación"}
+        chat = get_chat_by_id(db, chat_id, user_id)
+        if not chat:
+            return {"ok": False, "error": "Chat no encontrado"}
 
         message = create_message(db, chat_id, user_id, content)
+        sender = get_user_by_id(db, user_id)
+        sender_name = sender.name if sender else "Usuario"
+        created_at_iso = message.created_at.isoformat()
 
-        message_data = {
+        payload = {
             "id": str(message.id),
             "chat_id": str(message.chat_id),
-            "content": message.content,
+            "sender_id": str(message.sender_id),
+            "sender_name": sender_name,
             "sender": {
-                "id": str(message.sender.id),
-                "name": message.sender.name,
+                "id": str(message.sender_id),
+                "name": sender_name,
+                "email": sender.email if sender else "",
             },
-            # created_at se guarda en UTC naive; la "Z" indica UTC explícitamente.
-            "created_at": message.created_at.isoformat() + "Z",
+            "content": message.content,
+            "created_at": created_at_iso,
         }
 
-        chat = db.query(Chat).filter(Chat.id == chat_id).first()
-        if chat:
-            for participant in chat.participants:
-                # Cada usuario tiene su propia sala (user_<id>), así solo recibe mensajes de sus chats.
-                await sio.emit("new_message", message_data, room=f"user_{participant.user_id}")
-        return {"ok": True}
-    except Exception:
-        db.rollback()
-        return {"ok": False, "error": "Error interno al enviar el mensaje"}
+        for participant in chat.participants:
+            user_room = f"user_{participant.user_id}"
+            await sio.emit("new_message", payload, room=user_room)
+            await sio.emit("chat_updated", payload, room=user_room)
+
+        return {"ok": True, "message": payload}
     finally:
         db.close()
+
+
+@sio.on("typing")
+async def handle_typing(sid: str, data: dict) -> None:
+    user_id_str = connected_users.get(sid)
+    if not user_id_str:
+        return
+
+    chat_id = data.get("chat_id")
+    if not chat_id:
+        return
+
+    await sio.emit(
+        "user_typing",
+        {"chat_id": chat_id, "user_id": user_id_str, "is_typing": bool(data.get("is_typing"))},
+        room=f"chat_{chat_id}",
+        skip_sid=sid,
+    )

@@ -2,6 +2,7 @@
 
 import clsx from 'clsx'
 import { useAuth } from '@/context/AuthContext'
+import { useChat } from '@/context/ChatContext'
 import type { Chat } from '@/types'
 import { parseUtcDate } from '@/lib/date'
 
@@ -34,11 +35,15 @@ export function getChatDisplayName(chat: Chat, currentUserId: string): string {
 
 export function ChatItem({ chat, isActive, onClick }: ChatItemProps) {
   const { user } = useAuth()
+  const { onlineUserIds } = useChat()
 
   if (!user) return null
 
   const displayName = getChatDisplayName(chat, user.id)
   const initials = displayName.slice(0, 2).toUpperCase()
+  const hasOnlineParticipant = chat.participants.some(
+    (p) => p.id !== user.id && onlineUserIds.includes(p.id)
+  )
 
   return (
     <button
@@ -48,13 +53,24 @@ export function ChatItem({ chat, isActive, onClick }: ChatItemProps) {
         isActive ? 'bg-primary-500 text-white' : 'hover:bg-slate-800 text-slate-200'
       )}
     >
-      <div
-        className={clsx(
-          'flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center text-sm font-semibold',
-          isActive ? 'bg-white/20 text-white' : 'bg-slate-700 text-slate-300'
+      <div className="relative flex-shrink-0">
+        <div
+          className={clsx(
+            'w-10 h-10 rounded-full flex items-center justify-center text-sm font-semibold',
+            isActive ? 'bg-white/20 text-white' : 'bg-slate-700 text-slate-300'
+          )}
+        >
+          {initials}
+        </div>
+        {hasOnlineParticipant && (
+          <span
+            title="En línea"
+            className={clsx(
+              'absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-400 ring-2',
+              isActive ? 'ring-primary-500' : 'ring-slate-900'
+            )}
+          />
         )}
-      >
-        {initials}
       </div>
 
       <div className="flex-1 min-w-0">
@@ -73,7 +89,7 @@ export function ChatItem({ chat, isActive, onClick }: ChatItemProps) {
         </div>
         {chat.last_message && (
           <p className={clsx('text-xs truncate mt-0.5', isActive ? 'text-white/70' : 'text-slate-400')}>
-            {chat.last_message.sender.id === user.id ? 'Tú: ' : ''}
+            {(chat.last_message.sender?.id ?? chat.last_message.sender_id) === user?.id ? 'Tú: ' : ''}
             {chat.last_message.content}
           </p>
         )}

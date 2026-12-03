@@ -23,17 +23,41 @@ export function MessageInput({ chatId }: MessageInputProps) {
 
   const isDisconnected = status !== 'connected'
 
+  const resetInput = () => {
+    setContent('')
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+      textareaRef.current.focus()
+    }
+  }
+
   const sendMessage = () => {
     const trimmed = content.trim()
     if (!trimmed || !socket || sending || isDisconnected) return
 
     setSending(true)
     setError('')
-    // El servidor responde con un ack; hasta recibirlo se deshabilita el envío para evitar duplicados.
+
+    let settled = false
+    const onFallbackMessage = (msg: { chat_id: string; content: string }) => {
+      if (!settled && msg.chat_id === chatId && msg.content === trimmed) {
+        settled = true
+        setSending(false)
+        resetInput()
+        socket.off('new_message', onFallbackMessage)
+      }
+    }
+
+    socket.on('new_message', onFallbackMessage)
+
     socket
       .timeout(8000)
       .emit('send_message', { chat_id: chatId, content: trimmed }, (err: Error | null, ack?: SendAck) => {
+        socket.off('new_message', onFallbackMessage)
+        if (settled) return
+        settled = true
         setSending(false)
+
         if (err || !ack) {
           setError('No se pudo enviar el mensaje. Inténtalo de nuevo.')
           return
@@ -42,11 +66,7 @@ export function MessageInput({ chatId }: MessageInputProps) {
           setError(ack.error || 'No se pudo enviar el mensaje')
           return
         }
-        setContent('')
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto'
-          textareaRef.current.focus()
-        }
+        resetInput()
       })
   }
 

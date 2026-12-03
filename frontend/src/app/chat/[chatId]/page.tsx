@@ -23,7 +23,7 @@ export default function ChatPage() {
   const chatId = params.chatId as string
 
   const { user } = useAuth()
-  const { chats, messages, loadingMessages, loadingChats, fetchMessages } = useChat()
+  const { chats, messages, loadingMessages, loadingChats, fetchMessages, onlineUserIds } = useChat()
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
@@ -60,6 +60,13 @@ export default function ChatPage() {
 
   const displayName = user ? getDisplayName(chat, user.id) : ''
   const initials = displayName.slice(0, 2).toUpperCase()
+  const otherParticipants = user
+    ? chat.participants.filter((p) => p.id !== user.id)
+    : []
+  const onlineOthersCount = otherParticipants.filter((p) =>
+    onlineUserIds.includes(p.id)
+  ).length
+  const isDirectChat = otherParticipants.length === 1
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -74,14 +81,31 @@ export default function ChatPage() {
           </svg>
         </Link>
 
-        <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-sm font-semibold text-slate-600 flex-shrink-0">
-          {initials}
+        <div className="relative flex-shrink-0">
+          <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-sm font-semibold text-slate-600">
+            {initials}
+          </div>
+          {onlineOthersCount > 0 && (
+            <span
+              title="En línea"
+              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-400 ring-2 ring-white"
+            />
+          )}
         </div>
         <div>
           <h2 className="font-semibold text-gray-900 text-sm">{displayName}</h2>
-          <p className="text-xs text-gray-400">
-            {chat.participants.length} participante{chat.participants.length !== 1 ? 's' : ''}
-          </p>
+          {isDirectChat ? (
+            <p className={`text-xs ${onlineOthersCount > 0 ? 'text-green-600' : 'text-gray-400'}`}>
+              {onlineOthersCount > 0 ? 'En línea' : 'Desconectado'}
+            </p>
+          ) : (
+            <p className="text-xs text-gray-400">
+              {chat.participants.length} participante{chat.participants.length !== 1 ? 's' : ''}
+              {onlineOthersCount > 0 && (
+                <span className="text-green-600"> · {onlineOthersCount} en línea</span>
+              )}
+            </p>
+          )}
         </div>
       </div>
 

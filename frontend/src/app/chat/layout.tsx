@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { useAuth } from '@/context/AuthContext'
 import { useSocket } from '@/context/SocketContext'
+import { useChat } from '@/context/ChatContext'
 import { ChatList } from '@/components/chat/ChatList'
 import { NewChatModal } from '@/components/chat/NewChatModal'
 import { Spinner } from '@/components/ui/Spinner'
@@ -16,6 +17,7 @@ export default function ChatLayout({ children }: { children: React.ReactNode }) 
 
   const { user, loading, logout } = useAuth()
   const { status } = useSocket()
+  const { notice, dismissNotice } = useChat()
   const [showNewChat, setShowNewChat] = useState(false)
 
   useEffect(() => {
@@ -118,6 +120,32 @@ export default function ChatLayout({ children }: { children: React.ReactNode }) 
       </main>
 
       {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} />}
+
+      {notice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 right-4 z-50 flex items-center gap-2.5 rounded-xl bg-slate-900 text-white px-4 py-2.5 shadow-lg border border-slate-700/80 animate-slide-in"
+        >
+          <span
+            className={clsx(
+              'w-2 h-2 rounded-full flex-shrink-0',
+              notice.online ? 'bg-green-400' : 'bg-slate-400'
+            )}
+          />
+          <span className="text-sm font-medium">{notice.text}</span>
+          <button
+            type="button"
+            onClick={dismissNotice}
+            aria-label="Cerrar notificación"
+            className="ml-1 text-slate-400 hover:text-white transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
     </div>
   )
 }

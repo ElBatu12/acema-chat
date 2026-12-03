@@ -3,8 +3,9 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useChat } from '@/context/ChatContext'
-import { UserList } from './UserList'
+import  UserList  from './UserList'
 import { Spinner } from '@/components/ui/Spinner'
+
 
 interface NewChatModalProps {
   onClose: () => void

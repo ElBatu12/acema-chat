@@ -9,10 +9,14 @@ const inter = Inter({ subsets: ['latin'] })
 
 export const metadata: Metadata = {
   title: 'Acema Chat',
-  description: 'Plataforma de mensajería en tiempo real',
+  description: 'Mensajería en tiempo real',
 }
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
   return (
     <html lang="es">
       <body className={inter.className}>

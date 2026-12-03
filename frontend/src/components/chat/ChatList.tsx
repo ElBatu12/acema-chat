@@ -27,7 +27,6 @@ export function ChatList() {
       </p>
     )
   }
-
   return (
     <div className="flex flex-col gap-0.5 px-2">
       {chats.map((chat) => (

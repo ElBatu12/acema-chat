@@ -1,18 +1,10 @@
 'use client'
 
-import {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  useCallback,
-  useRef,
-  type ReactNode,
-} from 'react'
-import type { Chat, Message, User } from '@/types'
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react'
 import { chatsApi, usersApi } from '@/lib/api'
 import { useAuth } from './AuthContext'
 import { useSocket } from './SocketContext'
+import type { Chat, User, Message } from '@/types'
 
 interface ChatContextType {
   chats: Chat[]
@@ -25,11 +17,13 @@ interface ChatContextType {
   fetchUsers: () => Promise<void>
   fetchMessages: (chatId: string) => Promise<void>
   createChat: (participantIds: string[], name?: string) => Promise<Chat>
+  onlineUserIds: string[]
+  notice: { text: string; online: boolean } | null
 }
 
-const ChatContext = createContext<ChatContextType | null>(null)
+const ChatContext = createContext<ChatContextType | undefined>(undefined)
 
-export function ChatProvider({ children }: { children: ReactNode }) {
+export function ChatProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
   const { socket } = useSocket()
 
@@ -40,11 +34,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [loadingUsers, setLoadingUsers] = useState(false)
   const [loadingMessages, setLoadingMessages] = useState(false)
 
-  // Ref para leer los chats cargados dentro del handler de reconexión sin re-suscribirlo en cada cambio.
-  const messagesRef = useRef(messages)
-  messagesRef.current = messages
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([])
+  const [notice, setNotice] = useState<{ text: string; online: boolean } | null>(null)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout>>()
+
+  const showNotice = useCallback((text: string, online: boolean) => {
+    setNotice({ text, online })
+    clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => setNotice(null), 3500)
+  }, [])
 
   const fetchChats = useCallback(async () => {
+    if (!user) return
     setLoadingChats(true)
     try {
       const data = await chatsApi.list()
@@ -52,9 +53,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingChats(false)
     }
-  }, [])
+  }, [user])
 
   const fetchUsers = useCallback(async () => {
+    if (!user) return
     setLoadingUsers(true)
     try {
       const data = await usersApi.list()
@@ -62,7 +64,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingUsers(false)
     }
-  }, [])
+  }, [user])
 
   const fetchMessages = useCallback(async (chatId: string) => {
     setLoadingMessages(true)
@@ -75,97 +77,97 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const createChat = useCallback(
-    async (participantIds: string[], name?: string) => {
-      const newChat = await chatsApi.create({ participant_ids: participantIds, name })
+    async (participantIds: string[], name?: string): Promise<Chat> => {
+      const data = await chatsApi.create({ participant_ids: participantIds, name })
       setChats((prev) => {
-        if (prev.some((c) => c.id === newChat.id)) return prev
-        return [newChat, ...prev]
+        const exists = prev.some((c) => c.id === data.id)
+        if (exists) return prev
+        return [data, ...prev]
       })
-      return newChat
+      return data
     },
     []
   )
 
-  const handleNewChat = useCallback((newChat: Chat) => {
-    setChats((prev) => {
-      if (prev.some((c) => c.id === newChat.id)) return prev
-      return [newChat, ...prev]
-    })
-  }, [])
-
-  const handleNewMessage = useCallback(
-    (message: Message) => {
-      // Se evitan duplicados por id (p. ej. un mensaje que llega por socket y también por la carga del historial).
-      setMessages((prev) => {
-        const current = prev[message.chat_id] || []
-        if (current.some((m) => m.id === message.id)) return prev
-        return { ...prev, [message.chat_id]: [...current, message] }
-      })
-
-      // Si el chat aún no está en la lista (lo creó otro usuario), se recarga desde el servidor.
-      let chatKnown = false
-      setChats((prev) => {
-        chatKnown = prev.some((chat) => chat.id === message.chat_id)
-        if (!chatKnown) return prev
-        // El chat con el mensaje más reciente sube al inicio de la lista.
-        const updated = prev.map((chat) =>
-          chat.id === message.chat_id ? { ...chat, last_message: message } : chat
-        )
-        return [
-          ...updated.filter((c) => c.id === message.chat_id),
-          ...updated.filter((c) => c.id !== message.chat_id),
-        ]
-      })
-      if (!chatKnown) fetchChats()
-    },
-    [fetchChats]
-  )
-
   useEffect(() => {
     if (!user) {
-      // Al cerrar sesión se limpia todo el estado para no exponer datos al siguiente usuario.
       setChats([])
       setUsers([])
       setMessages({})
+      setOnlineUserIds([])
       return
     }
     fetchChats()
     fetchUsers()
   }, [user, fetchChats, fetchUsers])
-  useEffect(() => {
-    if (!socket || !user) return
-    // Al reconectar se resincroniza lo que pudo llegar mientras no había conexión (se ignora la primera conexión).
-    let firstConnect = true
-    const onConnect = () => {
-      if (firstConnect) {
-        firstConnect = false
-        return
-      }
-      fetchChats()
-      Object.keys(messagesRef.current).forEach((id) => {
-        chatsApi
-          .messages(id)
-          .then((data) => setMessages((prev) => ({ ...prev, [id]: data })))
-          .catch(() => undefined)
-      })
-    }
-    socket.on('connect', onConnect)
-    return () => {
-      socket.off('connect', onConnect)
-    }
-  }, [socket, user, fetchChats])
 
   useEffect(() => {
     if (!socket) return
 
+    const handleNewMessage = (msg: Message) => {
+      setMessages((prev) => {
+        const list = prev[msg.chat_id] || []
+        if (list.some((m) => m.id === msg.id)) return prev
+        return { ...prev, [msg.chat_id]: [...list, msg] }
+      })
+    }
+
+    const handleChatUpdated = (msg: Message) => {
+      setChats((prev) => {
+        const exists = prev.some((c) => c.id === msg.chat_id)
+        if (!exists) {
+          fetchChats()
+          return prev
+        }
+        const updated = prev.map((c) =>
+          c.id === msg.chat_id ? { ...c, last_message: msg, updated_at: msg.created_at } : c
+        )
+        return [...updated].sort((a, b) => {
+          const ta = a.last_message?.created_at || a.updated_at || a.created_at
+          const tb = b.last_message?.created_at || b.updated_at || b.created_at
+          return new Date(tb).getTime() - new Date(ta).getTime()
+        })
+      })
+    }
+
     socket.on('new_message', handleNewMessage)
-    socket.on('new_chat', handleNewChat)
+    socket.on('chat_updated', handleChatUpdated)
 
     return () => {
       socket.off('new_message', handleNewMessage)
-      socket.off('new_chat', handleNewChat)
+      socket.off('chat_updated', handleChatUpdated)
     }
-  }, [socket, handleNewMessage, handleNewChat])
+  }, [socket, fetchChats])
+
+  useEffect(() => {
+    if (!socket) return
+
+    const loadOnline = () => {
+      socket.emit('get_online_users', (ids: string[]) => setOnlineUserIds(ids || []))
+    }
+    const onUserOnline = ({ user_id, name }: { user_id: string; name: string }) => {
+      setOnlineUserIds((prev) => (prev.includes(user_id) ? prev : [...prev, user_id]))
+      showNotice(`${name} se conectó`, true)
+    }
+    const onUserOffline = ({ user_id, name }: { user_id: string; name: string }) => {
+      setOnlineUserIds((prev) => prev.filter((id) => id !== user_id))
+      showNotice(`${name} se desconectó`, false)
+    }
+    const clearOnline = () => setOnlineUserIds([])
+
+    if (socket.connected) loadOnline()
+    socket.on('connect', loadOnline)
+    socket.on('disconnect', clearOnline)
+    socket.on('user_online', onUserOnline)
+    socket.on('user_offline', onUserOffline)
+
+    return () => {
+      socket.off('connect', loadOnline)
+      socket.off('disconnect', clearOnline)
+      socket.off('user_online', onUserOnline)
+      socket.off('user_offline', onUserOffline)
+    }
+  }, [socket, showNotice])
 
   return (
     <ChatContext.Provider
@@ -180,6 +182,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         fetchUsers,
         fetchMessages,
         createChat,
+        onlineUserIds,
+        notice,
       }}
     >
       {children}
@@ -187,8 +191,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   )
 }
 
-export function useChat(): ChatContextType {
+export function useChat() {
   const ctx = useContext(ChatContext)
-  if (!ctx) throw new Error('useChat must be used within ChatProvider')
+  if (!ctx) throw new Error('useChat debe usarse dentro de ChatProvider')
   return ctx
 }
